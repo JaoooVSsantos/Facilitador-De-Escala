@@ -1,0 +1,215 @@
+@page "/"
+@inject EscalaService EscalaService
+@using FacilitadorDeEscala.Models
+@using System.Text
+@inject Microsoft.JSInterop.IJSRuntime JS
+
+<div class="card">
+  <div class="card-body">
+    <h2 class="h4 mb-3">Facilitador de Escala</h2>
+
+    <div class="mb-3">
+        <label class="form-label">Essa escala tem 30 ou 31 dias?</label>
+        <select @bind="TotalDias" class="form-select w-auto">
+            <option value="30">30</option>
+            <option value="31">31</option>
+        </select>
+        <div class="form-text">A escala sempre vai de 16 até 15 do mês seguinte.</div>
+    </div>
+
+    <hr/>
+
+    <h5>Adicionar Funcionário</h5>
+    <div class="row g-2 align-items-end">
+        <div class="col-12 col-md-4">
+            <label class="form-label">Nome</label>
+            <input class="form-control" @bind="NovoNome" placeholder="Ex.: Maria Silva" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label">Nº de folgas</label>
+            <select @bind="NovoNumeroFolgas" class="form-select">
+                @for (int i = 1; i <= 10; i++) { <option value="@i">@i</option> }
+            </select>
+        </div>
+        <div class="col-6 col-md-3">
+            <label class="form-label">Última folga anterior (dia 1..31)</label>
+            <input type="number" class="form-control" min="1" max="31" @bind="NovoUltimaFolgaAnterior" />
+        </div>
+        <div class="col-12 col-md-3">
+            <button class="btn btn-primary w-100" @onclick="AdicionarFuncionario">Adicionar</button>
+        </div>
+    </div>
+
+    <div class="mt-3">
+        <label class="form-label">Preferências de folga do último funcionário (dias separados por vírgula)</label>
+        <input class="form-control" @bind="PreferenciasCsvTemp" placeholder="Ex.: 16, 18, 2, 10" />
+        <div class="form-text">Opcional. Você pode editar depois.</div>
+    </div>
+
+    @if (Funcionarios.Any())
+    {
+        <div class="mt-4">
+            <h5>Funcionários cadastrados</h5>
+            <div class="table-responsive">
+            <table class="table table-sm align-middle">
+                <thead>
+                    <tr>
+                        <th>Nome</th>
+                        <th>Folgas</th>
+                        <th>Preferências</th>
+                        <th>Última folga anterior</th>
+                        <th></th>
+                    </tr>
+                </thead>
+                <tbody>
+                @foreach (var f in Funcionarios)
+                {
+                    <tr>
+                        <td>@f.Nome</td>
+                        <td>@f.NumeroFolgas</td>
+                        <td>
+                            <small>@string.Join(", ", f.FolgasPreferenciais)</small>
+                            <button class="btn btn-sm btn-outline-secondary ms-2" @onclick="() => EditarPreferencias(f)">Editar</button>
+                        </td>
+                        <td>@(f.UltimaFolgaAnterior.HasValue ? f.UltimaFolgaAnterior.Value : (int?)null)</td>
+                        <td><button class="btn btn-sm btn-danger" @onclick="() => RemoverFuncionario(f)">Remover</button></td>
+                    </tr>
+                }
+                </tbody>
+            </table>
+            </div>
+        </div>
+
+        <div class="mt-2">
+            <button class="btn btn-success" @onclick="GerarEscala">Gerar Escala</button>
+            <button class="btn btn-secondary ms-2" @onclick="LimparTudo">Finalizar / Reiniciar</button>
+        </div>
+    }
+
+    @if (EscalaGerada)
+    {
+        <div class="mt-4">
+            <h4>Escala gerada (@TotalDias dias)</h4>
+            <div class="table-responsive">
+            <table class="table table-bordered table-sm">
+                <thead>
+                    <tr>
+                        <th class="text-nowrap">Nome</th>
+                        @for (int c = 0; c < DiasSeq.Count; c++)
+                        {
+                            <th class="text-nowrap text-center">@DiasSeq[c]</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var f in Funcionarios)
+                    {
+                        <tr>
+                            <td class="text-nowrap">@f.Nome</td>
+                            @for (int c = 0; c < DiasSeq.Count; c++)
+                            {
+                                var isFolga = f.FolgasNaEscala.Length>c && f.FolgasNaEscala[c];
+                                <td class="text-center @(isFolga ? "table-primary" : "")">@((isFolga) ? "F" : "")</td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+            </div>
+
+            <div class="mt-2">
+                <button class="btn btn-outline-primary" @onclick="ExportCsv">Exportar CSV</button>
+            </div>
+        </div>
+    }
+
+  </div>
+</div>
+
+@code {
+    int TotalDias { get; set; } = 30;
+
+    string NovoNome { get; set; } = "";
+    int NovoNumeroFolgas { get; set; } = 2;
+    int? NovoUltimaFolgaAnterior { get; set; } = null;
+    string PreferenciasCsvTemp { get; set; } = "";
+
+    List<Funcionario> Funcionarios { get; set; } = new();
+    bool EscalaGerada { get; set; } = false;
+    List<int> DiasSeq { get; set; } = new();
+
+    void AdicionarFuncionario()
+    {
+        if (string.IsNullOrWhiteSpace(NovoNome)) return;
+
+        var f = new Funcionario
+        {
+            Nome = NovoNome.Trim(),
+            NumeroFolgas = NovoNumeroFolgas,
+            UltimaFolgaAnterior = NovoUltimaFolgaAnterior
+        };
+
+        // Parse preferências CSV
+        if (!string.IsNullOrWhiteSpace(PreferenciasCsvTemp))
+        {
+            var parts = PreferenciasCsvTemp.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            foreach (var p in parts)
+            {
+                if (int.TryParse(p, out var d) && d >= 1 && d <= 31)
+                    f.FolgasPreferenciais.Add(d);
+            }
+        }
+
+        Funcionarios.Add(f);
+
+        // limpar campos
+        NovoNome = "";
+        NovoNumeroFolgas = 2;
+        NovoUltimaFolgaAnterior = null;
+        PreferenciasCsvTemp = "";
+    }
+
+    void RemoverFuncionario(Funcionario f) => Funcionarios.Remove(f);
+
+    async System.Threading.Tasks.Task EditarPreferencias(Funcionario f)
+    {
+        var atual = string.Join(",", f.FolgasPreferenciais);
+        var res = await JS.InvokeAsync<string>("prompt", $"Digite dias separados por vírgula para {f.Nome}. Atual: {atual}");
+        if (res is not null)
+        {
+            f.FolgasPreferenciais.Clear();
+            foreach (var p in res.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (int.TryParse(p, out var d) && d >= 1 && d <= 31)
+                    f.FolgasPreferenciais.Add(d);
+            }
+            StateHasChanged();
+        }
+    }
+
+    void GerarEscala()
+    {
+        if (!Funcionarios.Any()) return;
+
+        // Clonar lista se necessário
+        var list = Funcionarios.ToList();
+        var _ = EscalaService.GerarEscala(TotalDias, list);
+        DiasSeq = EscalaService.GerarSequenciaDias(TotalDias);
+        EscalaGerada = true;
+    }
+
+    void LimparTudo()
+    {
+        Funcionarios.Clear();
+        EscalaGerada = false;
+        DiasSeq = new();
+    }
+
+    void ExportCsv()
+    {
+        var csv = EscalaService.GerarCsv(TotalDias, Funcionarios);
+        var bytes = Encoding.UTF8.GetBytes(csv);
+        var base64 = Convert.ToBase64String(bytes);
+        JS.InvokeVoidAsync("downloadFileFromBase64", "escala.csv", base64);
+    }
+}
